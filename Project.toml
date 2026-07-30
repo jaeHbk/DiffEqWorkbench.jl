@@ -1,0 +1,27 @@
+name = "DiffEqWorkbench"
+uuid = "a2da23bf-ba4a-40ed-87f4-3d0ae19eb6da"
+version = "0.1.0"
+authors = ["Jaehun Baek"]
+
+[deps]
+Gridap = "56d4f2e9-7ea1-5844-9cf6-b9c51ca7ce8e"
+JSON3 = "0f8b85d8-7281-11e9-16c2-39a750bddbf1"
+Makie = "ee78f7c6-11fb-53f2-987a-cfe4a2b5a57a"
+OrdinaryDiffEq = "1dea7af3-3e70-54e6-95c3-0bf5283fa5ed"
+Printf = "de0858da-6303-5e67-8744-51eddeeeb8d7"
+SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
+
+[compat]
+Gridap = "0.20.8"
+JSON3 = "1.14.3"
+Makie = "0.24.13"
+OrdinaryDiffEq = "7.2.0"
+SciMLBase = "3.39.1"
+julia = "1.10"
+
+[extras]
+CairoMakie = "13f3f980-e62b-5c42-98c6-ff1f3baf88f0"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["CairoMakie", "Test"]

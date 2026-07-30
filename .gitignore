@@ -1,0 +1,7 @@
+/Manifest.toml
+/.julia/
+/build/
+/results/
+*.cov
+*.jl.cov
+*.jl.mem

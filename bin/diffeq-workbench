@@ -1,0 +1,25 @@
+#!/usr/bin/env sh
+set -eu
+
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+if [ -f "$ROOT/app/Project.toml" ]; then
+    JULIA_PROJECT="$ROOT/app"
+else
+    JULIA_PROJECT="$ROOT"
+fi
+
+if command -v julia >/dev/null 2>&1; then
+    JULIA=$(command -v julia)
+elif [ -x "$HOME/.juliaup/bin/julia" ]; then
+    JULIA="$HOME/.juliaup/bin/julia"
+else
+    printf '%s\n' "diffeq-workbench: Julia was not found in PATH or ~/.juliaup/bin" >&2
+    exit 127
+fi
+
+exec "$JULIA" --threads=auto --project="$JULIA_PROJECT" -e '
+using GLMakie
+GLMakie.activate!()
+using DiffEqWorkbench
+DiffEqWorkbench.launch_workbench()
+'

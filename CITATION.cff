@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use DiffEqWorkbench.jl in research, please cite this software."
+title: "DiffEqWorkbench.jl"
+type: software
+authors:
+  - family-names: "Baek"
+    given-names: "Jaehun"
+version: 0.1.0
+date-released: 2026-07-30
+license: MIT
+repository-code: "https://github.com/jaehunb/DiffEqWorkbench.jl"
+url: "https://github.com/jaehunb/DiffEqWorkbench.jl"
+abstract: >-
+  A native Julia desktop workbench for safely editing, solving, visualizing,
+  and exporting ordinary differential equation systems and two-dimensional
+  Poisson problems.
+keywords:
+  - Julia
+  - differential equations
+  - ordinary differential equations
+  - finite elements
+  - scientific computing

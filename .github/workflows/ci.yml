@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Julia ${{ matrix.julia-version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        julia-version:
+          - "1.10"
+          - "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: ${{ matrix.julia-version }}
+
+      - name: Cache Julia artifacts
+        uses: julia-actions/cache@v2
+
+      - name: Instantiate project
+        shell: julia --project=. {0}
+        run: |
+          using Pkg
+          Pkg.instantiate()
+
+      - name: Instantiate desktop application
+        shell: julia --project=app {0}
+        run: |
+          using Pkg
+          Pkg.instantiate()
+          @assert Base.find_package("GLMakie") !== nothing
+          @assert Base.find_package("DiffEqWorkbench") !== nothing
+
+      - name: Run tests with headless CairoMakie UI smoke
+        uses: julia-actions/julia-runtest@v1
+        env:
+          JULIA_MAKIE_BACKEND: CairoMakie
