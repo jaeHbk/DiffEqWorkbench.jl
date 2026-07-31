@@ -9,7 +9,7 @@ arbitrary expression evaluation.
 Install Julia 1.10 or later, clone the repository, and instantiate the project:
 
 ```sh
-git clone https://github.com/jaehunb/DiffEqWorkbench.jl.git
+git clone https://github.com/jaeHbk/DiffEqWorkbench.jl.git
 cd DiffEqWorkbench.jl
 julia --project=. -e 'using Pkg; Pkg.instantiate()'
 julia --project=app -e 'using Pkg; Pkg.instantiate()'
@@ -29,6 +29,19 @@ julia --project=. -e 'using Pkg; Pkg.test()'
 
 The test target activates CairoMakie and includes a headless workbench render.
 It does not initialize GLMakie.
+
+Build a local standalone application with:
+
+```sh
+julia +1.10 --project=packaging -e 'using Pkg; Pkg.instantiate()'
+julia +1.10 --project=app -e 'using Pkg; Pkg.instantiate()'
+julia +1.10 --project=packaging packaging/build_app.jl
+```
+
+PackageCompiler output is platform-specific and requires a working OpenGL
+desktop during the build and manual launch check.
+
+The complete maintainer checklist is in [docs/releasing.md](docs/releasing.md).
 
 ## Making Changes
 

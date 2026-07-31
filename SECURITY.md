@@ -12,9 +12,7 @@ Security fixes are provided for the latest released minor version.
 ## Reporting a Vulnerability
 
 Do not open a public issue for a suspected vulnerability. Report it privately
-to the maintainer through the repository host's private vulnerability
-reporting feature. If that feature is unavailable, contact the maintainer
-through the private address listed on their repository profile.
+through [GitHub's private vulnerability reporting form][security-advisory].
 
 Include:
 
@@ -34,8 +32,10 @@ DiffEqWorkbench parses model expressions into a restricted representation and
 does not intentionally evaluate arbitrary Julia code. This reduces risk but
 does not make the desktop application a security sandbox.
 
-Only open project and mesh files from sources you trust. The application reads
+Only open project files from sources you trust. The application reads
 and writes local files selected by the user, and its numerical dependencies
 operate in the same user account as the application. Future external adapters
 must run as separate processes and should be treated as independent trust
 boundaries.
+
+[security-advisory]: https://github.com/jaeHbk/DiffEqWorkbench.jl/security/advisories/new

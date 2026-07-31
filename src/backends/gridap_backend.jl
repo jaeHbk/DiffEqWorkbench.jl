@@ -51,23 +51,29 @@ function solve_model(
     ::GridapPoissonBackend,
     model::Poisson2DModel;
     progress=nothing,
+    cancelled::Function=() -> false,
 )
     started_at = time_ns()
     _report_progress(progress, 0.02, "Validating Poisson problem")
+    _check_cancelled(cancelled, "before validation")
 
     assert_valid(model)
     xspan, yspan, cells, sample_points, order = _validate_poisson_model(model)
     source_expression = compile_expression(model.source, _GRIDAP_EXPRESSION_SYMBOLS)
     boundary_expression = compile_expression(model.boundary, _GRIDAP_EXPRESSION_SYMBOLS)
+    _check_cancelled(cancelled, "after validation")
 
     source(point) = _gridap_scalar(source_expression, point[1], point[2])
     boundary(point) = _gridap_scalar(boundary_expression, point[1], point[2])
 
     _report_progress(progress, 0.12, "Building Cartesian mesh")
+    _check_cancelled(cancelled, "before mesh construction")
     domain = (xspan[1], xspan[2], yspan[1], yspan[2])
     discrete_model = CartesianDiscreteModel(domain, cells)
+    _check_cancelled(cancelled, "after mesh construction")
 
     _report_progress(progress, 0.25, "Constructing finite-element spaces")
+    _check_cancelled(cancelled, "before finite-element space construction")
     reference_element = ReferenceFE(lagrangian, Float64, order)
     test_space = TestFESpace(
         discrete_model,
@@ -81,25 +87,35 @@ function solve_model(
 
     stiffness(u, v) = ∫(∇(v) ⋅ ∇(u)) * measure
     load(v) = ∫(v * source) * measure
+    _check_cancelled(cancelled, "after finite-element space construction")
 
     _report_progress(progress, 0.45, "Assembling finite-element system")
+    _check_cancelled(cancelled, "before finite-element assembly")
     operator = AffineFEOperator(stiffness, load, trial_space, test_space)
+    _check_cancelled(cancelled, "after finite-element assembly")
 
     _report_progress(progress, 0.65, "Solving finite-element system")
+    _check_cancelled(cancelled, "before the noninterruptible finite-element solve")
     solution = Gridap.solve(operator)
+    _check_cancelled(cancelled, "after the noninterruptible finite-element solve")
 
     _report_progress(progress, 0.82, "Sampling finite-element solution")
+    _check_cancelled(cancelled, "before solution sampling")
     xs = collect(range(xspan[1], xspan[2]; length=sample_points[1]))
     ys = collect(range(yspan[1], yspan[2]; length=sample_points[2]))
     values = Matrix{Float64}(undef, length(xs), length(ys))
 
-    for (iy, y) in enumerate(ys), (ix, x) in enumerate(xs)
-        values[ix, iy] = if _is_domain_boundary(x, y, xspan, yspan)
-            _gridap_scalar(boundary_expression, x, y)
-        else
-            Float64(solution(Gridap.Point(x, y)))
+    for (iy, y) in enumerate(ys)
+        _check_cancelled(cancelled, "while sampling solution row $iy")
+        for (ix, x) in enumerate(xs)
+            values[ix, iy] = if _is_domain_boundary(x, y, xspan, yspan)
+                _gridap_scalar(boundary_expression, x, y)
+            else
+                Float64(solution(Gridap.Point(x, y)))
+            end
         end
     end
+    _check_cancelled(cancelled, "after solution sampling")
     all(isfinite, values) ||
         throw(ErrorException("Gridap produced non-finite sampled field values"))
 
@@ -119,6 +135,7 @@ function solve_model(
         diagnostics,
     )
 
+    _check_cancelled(cancelled, "before publishing the completed solution")
     _report_progress(progress, 1.0, "Poisson solve complete")
     return FieldResult(model.name, xs, ys, values, stats)
 end

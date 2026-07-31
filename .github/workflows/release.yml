@@ -1,0 +1,100 @@
+name: Release desktop applications
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Julia
+        uses: julia-actions/setup-julia@v2
+        with:
+          version: "1.10.11"
+
+      - name: Cache Julia artifacts
+        uses: julia-actions/cache@v2
+
+      - name: Instantiate application and packaging environments
+        shell: julia --project=app {0}
+        run: |
+          using Pkg
+          Pkg.instantiate()
+          Pkg.activate("packaging")
+          Pkg.instantiate()
+
+      - name: Build application
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            xvfb-run -a julia --project=packaging packaging/build_app.jl
+          else
+            julia --project=packaging packaging/build_app.jl
+          fi
+
+      - name: Smoke-test packaged executable
+        shell: bash
+        run: |
+          executable="packaging/build/DiffEqWorkbench/bin/diffeq-workbench"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            executable="${executable}.exe"
+          fi
+          "$executable" --smoke-test
+
+      - name: Archive application
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -C packaging/build -czf \
+            "dist/DiffEqWorkbench-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz" \
+            DiffEqWorkbench
+
+      - name: Upload application archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: DiffEqWorkbench-${{ runner.os }}-${{ runner.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Download application archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create checksums
+        run: |
+          cd dist
+          sha256sum ./*.tar.gz > SHA256SUMS
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --generate-notes --verify-tag

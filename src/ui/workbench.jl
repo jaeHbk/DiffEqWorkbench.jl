@@ -8,7 +8,231 @@ const _UI_LINE = RGBf(0.80, 0.83, 0.86)
 const _UI_BLUE = RGBf(0.08, 0.39, 0.68)
 const _UI_GREEN = RGBf(0.10, 0.50, 0.35)
 const _UI_ORANGE = RGBf(0.91, 0.43, 0.12)
+const _UI_DISABLED = RGBf(0.86, 0.88, 0.90)
+const _UI_DISABLED_TEXT = RGBf(0.52, 0.55, 0.58)
 const _MAX_MODEL_FIELDS = 10
+const _FILE_DIALOG_HOOKS = Ref{Any}((
+    open_project = nothing,
+    save_project = nothing,
+    export_csv = nothing,
+))
+
+"""
+    configure_file_dialog!(; open_project=nothing, save_project=nothing, export_csv=nothing)
+
+Configure optional native file-dialog callbacks. Each callback may accept the current
+path or no arguments, and must return a selected path or `nothing` when cancelled.
+When a callback is not configured, the workbench keeps the path textbox workflow.
+"""
+function configure_file_dialog!(; open_project=nothing, save_project=nothing, export_csv=nothing)
+    hooks = (; open_project, save_project, export_csv)
+    for (name, hook) in pairs(hooks)
+        (hook === nothing || applicable(hook, "") || applicable(hook)) ||
+            throw(ArgumentError("$name must be callable with the current path or no arguments"))
+    end
+    _FILE_DIALOG_HOOKS[] = hooks
+    return nothing
+end
+
+function _select_file(kind::Symbol, fallback::AbstractString)
+    kind in keys(_FILE_DIALOG_HOOKS[]) || throw(ArgumentError("unknown file dialog kind $kind"))
+    hook = getproperty(_FILE_DIALOG_HOOKS[], kind)
+    hook === nothing && return (:fallback, String(fallback))
+    selected = applicable(hook, fallback) ? hook(fallback) : hook()
+    selected === nothing && return (:cancelled, nothing)
+    path = strip(String(selected))
+    isempty(path) && return (:cancelled, nothing)
+    return (:selected, abspath(expanduser(path)))
+end
+
+mutable struct _AsyncSolveState
+    lock::ReentrantLock
+    busy::Bool
+    generation::UInt
+    cancellation::Union{Nothing, Threads.Atomic{Bool}}
+    result::Any
+    worker::Union{Nothing, Task}
+    monitor::Union{Nothing, Task}
+end
+
+_AsyncSolveState() =
+    _AsyncSolveState(ReentrantLock(), false, 0, nothing, nothing, nothing, nothing)
+
+function _is_busy(state::_AsyncSolveState)
+    lock(state.lock) do
+        state.busy
+    end
+end
+
+function _current_result(state::_AsyncSolveState)
+    lock(state.lock) do
+        state.result
+    end
+end
+
+function _is_current(state::_AsyncSolveState, generation::UInt)
+    lock(state.lock) do
+        generation == state.generation
+    end
+end
+
+function _clear_result!(state::_AsyncSolveState)
+    lock(state.lock) do
+        state.result = nothing
+    end
+    return nothing
+end
+
+function _invalidate_solve!(state::_AsyncSolveState; cancel_running::Bool=false)
+    lock(state.lock) do
+        state.result = nothing
+        state.generation += 1
+        if cancel_running && state.cancellation !== nothing
+            state.cancellation[] = true
+        end
+        return state.busy
+    end
+end
+
+function _request_cancel!(state::_AsyncSolveState)
+    lock(state.lock) do
+        state.busy || return false
+        state.cancellation === nothing || (state.cancellation[] = true)
+        return true
+    end
+end
+
+function _begin_solve!(state::_AsyncSolveState)
+    lock(state.lock) do
+        state.busy && return nothing
+        state.busy = true
+        state.result = nothing
+        state.generation += 1
+        cancellation = Threads.Atomic{Bool}(false)
+        state.cancellation = cancellation
+        return (state.generation, cancellation)
+    end
+end
+
+function _finish_solve!(state::_AsyncSolveState, generation::UInt, outcome, cancellation)
+    lock(state.lock) do
+        current = generation == state.generation
+        cancelled = cancellation[]
+        state.busy = false
+        state.cancellation = nothing
+        state.worker = nothing
+        state.monitor = nothing
+        state.result = current && !cancelled && first(outcome) == :result ? last(outcome) : nothing
+        return (current, cancelled)
+    end
+end
+
+function _abort_solve!(state::_AsyncSolveState, generation::UInt, cancellation)
+    cancellation[] = true
+    lock(state.lock) do
+        generation == state.generation || return false
+        state.busy = false
+        state.cancellation = nothing
+        state.result = nothing
+        state.worker = nothing
+        state.monitor = nothing
+        return true
+    end
+end
+
+function _start_background_solve!(
+    state::_AsyncSolveState,
+    solve::Function;
+    onbusy::Function=() -> nothing,
+    onprogress::Function=(_, _) -> nothing,
+    oncomplete::Function=_ -> nothing,
+    oncancel::Function=() -> nothing,
+    onerror::Function=(_, _) -> nothing,
+    onstale::Function=() -> nothing,
+    onfinish::Function=() -> nothing,
+)
+    run = _begin_solve!(state)
+    run === nothing && return nothing
+    generation, cancellation = run
+    try
+        onbusy()
+    catch
+        _abort_solve!(state, generation, cancellation)
+        rethrow()
+    end
+
+    updates = Channel{Tuple{Float64, String}}(64)
+    outcome = Channel{Tuple{Symbol, Any}}(1)
+    callback_failure = Ref{Any}(nothing)
+    progress = function (fraction, message)
+        put!(updates, (clamp(Float64(fraction), 0.0, 1.0), String(message)))
+        return nothing
+    end
+    cancelled() = cancellation[]
+
+    worker = Threads.@spawn begin
+        try
+            put!(outcome, (:result, solve(cancelled, progress)))
+        catch error
+            put!(outcome, (:error, (error, catch_backtrace())))
+        end
+    end
+    lock(state.lock) do
+        state.worker = worker
+    end
+
+    monitor = @async begin
+        publish_progress = function (fraction, message)
+            callback_failure[] === nothing || return nothing
+            _is_current(state, generation) || return nothing
+            try
+                onprogress(fraction, message)
+            catch error
+                callback_failure[] = (error, catch_backtrace())
+                cancellation[] = true
+            end
+            return nothing
+        end
+
+        while !isready(outcome)
+            while isready(updates)
+                fraction, message = take!(updates)
+                publish_progress(fraction, message)
+            end
+            sleep(0.01)
+        end
+        while isready(updates)
+            fraction, message = take!(updates)
+            publish_progress(fraction, message)
+        end
+
+        completed = take!(outcome)
+        wait(worker)
+        current, was_cancelled = _finish_solve!(state, generation, completed, cancellation)
+        try
+            if callback_failure[] !== nothing
+                error, backtrace = callback_failure[]
+                onerror(error, backtrace)
+            elseif !current
+                onstale()
+            elseif was_cancelled
+                oncancel()
+            elseif first(completed) == :result
+                oncomplete(last(completed))
+            else
+                error, backtrace = last(completed)
+                onerror(error, backtrace)
+            end
+        finally
+            onfinish()
+        end
+    end
+    lock(state.lock) do
+        state.monitor = monitor
+    end
+    errormonitor(monitor)
+    return monitor
+end
 
 _property(x, names::Tuple) = begin
     for name in names
@@ -318,6 +542,22 @@ function _path_value(textbox)
     abspath(expanduser(strip(value)))
 end
 
+function _set_button_enabled!(
+    button,
+    enabled::Bool;
+    color=_UI_PANEL,
+    hover=color,
+    labelcolor=_UI_INK,
+)
+    button.buttoncolor[] = enabled ? color : _UI_DISABLED
+    button.buttoncolor_hover[] = enabled ? hover : _UI_DISABLED
+    button.buttoncolor_active[] = enabled ? hover : _UI_DISABLED
+    button.labelcolor[] = enabled ? labelcolor : _UI_DISABLED_TEXT
+    button.labelcolor_hover[] = enabled ? labelcolor : _UI_DISABLED_TEXT
+    button.labelcolor_active[] = enabled ? labelcolor : _UI_DISABLED_TEXT
+    return nothing
+end
+
 """
     build_workbench(; initial_model=nothing) -> Figure
 
@@ -350,7 +590,7 @@ function build_workbench(; initial_model = nothing)
 
     controls = GridLayout(fig[2, 1]; tellwidth = true, valign = :top)
     plots = GridLayout(fig[2, 2]; tellwidth = false, tellheight = false)
-    colsize!(fig.layout, 1, Fixed(350))
+    colsize!(fig.layout, 1, Fixed(410))
     colgap!(fig.layout, 20)
     rowgap!(fig.layout, 16)
 
@@ -362,7 +602,7 @@ function build_workbench(; initial_model = nothing)
     example_menu = Menu(controls[2, 2];
         options = menu_options,
         default = isempty(items) ? nothing : initial_index,
-        width = 220,
+        width = 286,
     )
     kind_label = Label(controls[3, 1:2], _model_kind(initial_model);
         fontsize = 13, color = _UI_BLUE, halign = :left)
@@ -374,30 +614,45 @@ function build_workbench(; initial_model = nothing)
     for i in 1:_MAX_MODEL_FIELDS
         label = Label(controls[4 + i, 1], ""; color = _UI_INK, halign = :left)
         input = Textbox(controls[4 + i, 2];
-            width = 220, placeholder = "",
+            width = 286, placeholder = "", fontsize = 12,
+            reset_on_defocus = false,
             bordercolor = _UI_LINE, bordercolor_focused = _UI_BLUE,
         )
         push!(field_labels, label)
         push!(field_inputs, input)
     end
-    colsize!(controls, 1, Fixed(106))
-    colsize!(controls, 2, Fixed(220))
+    colsize!(controls, 1, Fixed(112))
+    colsize!(controls, 2, Fixed(286))
     rowgap!(controls, 8)
 
     action_row = 5 + _MAX_MODEL_FIELDS
-    solve_button = Button(controls[action_row, 1:2];
+    solve_actions = GridLayout(controls[action_row, 1:2])
+    solve_button = Button(solve_actions[1, 1];
         label = "Solve", buttoncolor = _UI_BLUE, buttoncolor_hover = RGBf(0.06, 0.32, 0.57),
-        labelcolor = :white, width = 334, height = 40)
-    save_button = Button(controls[action_row + 1, 1];
-        label = "Save Project", width = 106, buttoncolor = _UI_PANEL)
-    load_button = Button(controls[action_row + 1, 2];
-        label = "Load Project", width = 220, buttoncolor = _UI_PANEL)
-    path_input = Textbox(controls[action_row + 2, 1:2];
-        width = 334, placeholder = "Project or CSV path",
+        labelcolor = :white, width = 278, height = 40)
+    cancel_button = Button(solve_actions[1, 2];
+        label = "Cancel", width = 112, height = 40, buttoncolor = _UI_DISABLED)
+    colsize!(solve_actions, 1, Fixed(278))
+    colsize!(solve_actions, 2, Fixed(112))
+    colgap!(solve_actions, 8)
+
+    path_input = Textbox(controls[action_row + 1, 1:2];
+        width = 406, placeholder = "Project or CSV path",
         stored_string = joinpath(pwd(), "diffeq-workbench.json"),
+        fontsize = 12, reset_on_defocus = false,
         bordercolor = _UI_LINE, bordercolor_focused = _UI_BLUE)
-    export_button = Button(controls[action_row + 3, 1:2];
-        label = "Export CSV", width = 334, buttoncolor = _UI_PANEL)
+    open_browse_button = Button(controls[action_row + 2, 1];
+        label = "Open...", width = 112, buttoncolor = _UI_PANEL)
+    load_button = Button(controls[action_row + 2, 2];
+        label = "Load Project", width = 286, buttoncolor = _UI_PANEL)
+    save_browse_button = Button(controls[action_row + 3, 1];
+        label = "Save As...", width = 112, buttoncolor = _UI_PANEL)
+    save_button = Button(controls[action_row + 3, 2];
+        label = "Save Project", width = 286, buttoncolor = _UI_PANEL)
+    csv_browse_button = Button(controls[action_row + 4, 1];
+        label = "CSV...", width = 112, buttoncolor = _UI_PANEL)
+    export_button = Button(controls[action_row + 4, 2];
+        label = "Export CSV", width = 286, buttoncolor = _UI_PANEL)
 
     line_axis = Axis(plots[1, 1];
         title = "Solution", xlabel = "Independent variable", ylabel = "State",
@@ -422,19 +677,45 @@ function build_workbench(; initial_model = nothing)
     colsize!(status, 1, Fixed(64))
 
     model_ref = Ref(initial_model)
-    result_ref = Ref{Any}(nothing)
+    solve_state = _AsyncSolveState()
     legend_ref = Ref{Any}(nothing)
     active_fields = Ref{Vector{Tuple{Symbol, String, Any}}}(Tuple{Symbol, String, Any}[])
+    guarded_buttons = (
+        save_button, load_button, export_button,
+        open_browse_button, save_browse_button, csv_browse_button,
+    )
 
     for input in field_inputs
         on(input.displayed_string) do _
-            result_ref[] = nothing
+            was_busy = _invalidate_solve!(solve_state; cancel_running = true)
+            _reset_plots!(line_axis, detail_axis; legend_ref)
+            was_busy && set_status("Model changed; cancelling the active solve..."; busy = true)
         end
     end
 
     function set_status(message; error = false, busy = false)
         status_text[] = message
         status_color[] = error ? RGBf(0.72, 0.16, 0.16) : busy ? _UI_BLUE : _UI_GREEN
+    end
+
+    function set_busy(busy)
+        for button in guarded_buttons
+            _set_button_enabled!(button, !busy)
+        end
+        _set_button_enabled!(solve_button, !busy;
+            color = _UI_BLUE, hover = RGBf(0.06, 0.32, 0.57), labelcolor = :white)
+        _set_button_enabled!(cancel_button, busy;
+            color = _UI_ORANGE, hover = RGBf(0.78, 0.34, 0.08), labelcolor = :white)
+        solve_button.label[] = busy ? "Solving..." : "Solve"
+        return nothing
+    end
+
+    function require_idle()
+        if _is_busy(solve_state)
+            set_status("A solve is active; cancel it before another action"; busy = true)
+            return false
+        end
+        return true
     end
 
     function show_model(model)
@@ -462,7 +743,7 @@ function build_workbench(; initial_model = nothing)
         end
         active_fields[] = active
         model_ref[] = model
-        result_ref[] = nothing
+        _invalidate_solve!(solve_state; cancel_running = true)
         _reset_plots!(line_axis, detail_axis; legend_ref)
         kind_label.text[] = _model_kind(model)
         nothing
@@ -477,35 +758,77 @@ function build_workbench(; initial_model = nothing)
 
     on(example_menu.selection) do index
         index === nothing && return
+        was_busy = _is_busy(solve_state)
         model = last(items[index])
         show_model(model)
-        set_status("Loaded $(first(items[index]))")
+        if was_busy
+            set_status("Loaded $(first(items[index])); cancelling the previous solve..."; busy = true)
+        else
+            set_status("Loaded $(first(items[index]))")
+        end
     end
 
     on(solve_button.clicks) do _
-        result_ref[] = nothing
+        require_idle() || return
+        _invalidate_solve!(solve_state)
         _reset_plots!(line_axis, detail_axis; legend_ref)
         try
             model = edited_model()
             message = _validation_message(validate_model(model))
             message === nothing || throw(ArgumentError(message))
             model_ref[] = model
-            set_status("Solving $(_model_kind(model))..."; busy = true)
-            result = solve_model(model)
-            if _result_succeeded(result)
-                _plot_result!(line_axis, detail_axis, result; legend_ref)
-                result_ref[] = result
-                set_status("Solve complete")
-            else
-                result_ref[] = nothing
-                set_status(_result_failure_message(result); error = true)
-            end
+            _start_background_solve!(
+                solve_state,
+                (cancelled, progress) -> solve_model(model; cancelled, progress);
+                onbusy = () -> begin
+                    set_busy(true)
+                    set_status("Starting $(_model_kind(model)) solve..."; busy = true)
+                end,
+                onprogress = (fraction, progress_message) ->
+                    set_status("$(round(Int, 100 * fraction))%  $progress_message"; busy = true),
+                oncomplete = result -> begin
+                    if _result_succeeded(result)
+                        _plot_result!(line_axis, detail_axis, result; legend_ref)
+                        set_status("Solve complete")
+                    else
+                        _clear_result!(solve_state)
+                        _reset_plots!(line_axis, detail_axis; legend_ref)
+                        set_status(_result_failure_message(result); error = true)
+                    end
+                end,
+                oncancel = () -> begin
+                    _reset_plots!(line_axis, detail_axis; legend_ref)
+                    set_status("Solve cancelled")
+                end,
+                onerror = (error, _) -> begin
+                    _reset_plots!(line_axis, detail_axis; legend_ref)
+                    set_status("Solve failed: $(sprint(showerror, error))"; error = true)
+                end,
+                onstale = () -> begin
+                    _reset_plots!(line_axis, detail_axis; legend_ref)
+                    set_status("Solve discarded because the model changed")
+                end,
+                onfinish = () -> set_busy(false),
+            )
         catch error
+            _clear_result!(solve_state)
+            _reset_plots!(line_axis, detail_axis; legend_ref)
+            set_busy(false)
             set_status("Solve failed: $(sprint(showerror, error))"; error = true)
         end
     end
 
+    on(cancel_button.clicks) do _
+        if _request_cancel!(solve_state)
+            _clear_result!(solve_state)
+            set_status("Cancelling solve..."; busy = true)
+        else
+            set_status("No active solve")
+        end
+    end
+
     on(save_button.clicks) do _
+        require_idle() || return
         try
             model = edited_model()
             path = _path_value(path_input)
@@ -518,6 +841,7 @@ function build_workbench(; initial_model = nothing)
     end
 
     on(load_button.clicks) do _
+        require_idle() || return
         try
             path = _path_value(path_input)
             model = load_project(path)
@@ -529,18 +853,49 @@ function build_workbench(; initial_model = nothing)
     end
 
     on(export_button.clicks) do _
+        require_idle() || return
         try
-            result_ref[] === nothing && throw(ArgumentError("solve a model before exporting"))
+            result = _current_result(solve_state)
+            result === nothing && throw(ArgumentError("solve a model before exporting"))
             path = _path_value(path_input)
             endswith(lowercase(path), ".csv") || (path = splitext(path)[1] * ".csv")
-            _export_csv(result_ref[], path)
+            _export_csv(result, path)
             set_status("Exported results to $path")
         catch error
             set_status("Export failed: $(sprint(showerror, error))"; error = true)
         end
     end
 
+    function browse(kind)
+        require_idle() || return
+        try
+            disposition, selected = _select_file(kind, _path_value(path_input))
+            if disposition == :fallback
+                Makie.focus!(path_input)
+                set_status("No native dialog configured; edit the path directly")
+            elseif disposition == :cancelled
+                set_status("File selection cancelled")
+            else
+                Makie.set!(path_input, selected)
+                set_status("Selected $selected")
+            end
+        catch error
+            set_status("File selection failed: $(sprint(showerror, error))"; error = true)
+        end
+    end
+
+    on(open_browse_button.clicks) do _
+        browse(:open_project)
+    end
+    on(save_browse_button.clicks) do _
+        browse(:save_project)
+    end
+    on(csv_browse_button.clicks) do _
+        browse(:export_csv)
+    end
+
     show_model(initial_model)
+    set_busy(false)
     fig
 end
 

@@ -1,6 +1,6 @@
 name = "DiffEqWorkbench"
 uuid = "a2da23bf-ba4a-40ed-87f4-3d0ae19eb6da"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Jaehun Baek"]
 
 [deps]

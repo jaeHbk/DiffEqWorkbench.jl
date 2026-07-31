@@ -52,7 +52,7 @@ Choose the **Damped oscillator** example and use:
 
 Select **Solve**. The result view plots both states against time and shows a
 phase portrait. Solver algorithm and tolerance changes are available through
-the library API in v0.1.0.
+the library API.
 
 ### Expression Rules
 
@@ -95,9 +95,11 @@ mesh convergence. Solve on a coarse mesh first, then increase resolution and
 confirm that the field becomes smoother and the error decreases.
 
 Very fine meshes can consume substantial memory. Increase resolution
-gradually; v0.1.0 cannot cancel a solve after it starts.
+gradually. **Cancel** requests cooperative cancellation. Gridap's direct
+linear solve cannot be interrupted internally, so cancellation during that
+stage is applied as soon as the solve returns.
 
-Version 0.1.0 does not support transient PDEs, three-dimensional geometry,
+Version 0.1.1 does not support transient PDEs, three-dimensional geometry,
 adaptive refinement, or general user-authored weak forms.
 
 ## Projects
@@ -106,9 +108,16 @@ Use **Save Project** to write the current model and solver settings to a
 versioned JSON file. **Load Project** validates the file and reports
 unsupported schema versions or malformed fields.
 
+The **Open...**, **Save As...**, and **CSV...** controls use native file
+dialogs in the desktop application. The path textbox remains available for
+precise or scripted destinations and as a fallback when native dialogs are
+not configured.
+
 Project files contain structured model data, not executable Julia source.
-Nevertheless, only open files from sources you trust: the desktop application
-and its dependencies have the permissions of your user account.
+Files are limited to 2 MiB, require known fields and JSON shapes, and are
+validated against desktop computation budgets before solving. Nevertheless,
+only open files from sources you trust: the desktop application and its
+dependencies have the permissions of your user account.
 
 For reproducible work:
 
@@ -154,3 +163,9 @@ Read the termination reason and diagnostics first. Verify the equations and
 initial or boundary data, then try smaller tolerances for ODEs or a finer mesh
 for the Poisson problem. A convergence study is more informative than relying
 on a single numerical result.
+
+### Cancellation takes time
+
+ODE integration checks the cancellation request at solver steps. The Poisson
+workflow checks between mesh, assembly, solve, and sampling stages. A direct
+Gridap linear solve must finish before the request can be observed.

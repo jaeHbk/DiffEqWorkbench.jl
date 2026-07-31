@@ -11,7 +11,7 @@ priorities are:
 - independent numerical, persistence, and presentation layers; and
 - an extension boundary that can support optional external processes later.
 
-Version 0.1.0 uses OrdinaryDiffEq/SciML for ODE integration, Gridap for finite
+Version 0.1.1 uses OrdinaryDiffEq/SciML for ODE integration, Gridap for finite
 elements, JSON3 for persistence, and Makie for the interface and
 visualization.
 
@@ -56,7 +56,7 @@ Project loading follows this sequence:
 
 1. Parse JSON as data.
 2. Check the schema version and required fields.
-3. Migrate older supported schemas.
+3. Reject unsupported schemas with an actionable error.
 4. Build typed model values.
 5. Validate expressions and numerical constraints.
 6. Make the project available to the controller.
@@ -66,21 +66,22 @@ No project field is evaluated as Julia source.
 ## Solver Backends
 
 Backends are selected by model type and expose declared capabilities. The
-v0.1.0 Julia contract is:
+v0.1.1 Julia contract is:
 
 ```julia
 abstract type SolverBackend end
 
 capabilities(backend)
 backend_for(model)
-solve_model(backend, model; progress=nothing)
+solve_model(backend, model; progress=nothing, cancelled=() -> false)
 ```
 
 `capabilities` identifies supported problem kinds and backend options.
 `backend_for` selects a backend for a typed model. `validate_model` performs
-model-level checks before dispatch. `solve_model` accepts an optional progress
-callback and returns an `ODEResult` or `FieldResult`, including `RunStats`.
-A backend must not update interface objects directly.
+model-level checks before dispatch. `solve_model` accepts progress and
+cooperative cancellation callbacks and returns an `ODEResult` or
+`FieldResult`, including `RunStats`. A backend must not update interface
+objects directly.
 
 The ODE backend translates a validated expression tree into an in-place
 right-hand side and creates a SciML `ODEProblem`. Solver choice and tolerances
@@ -99,10 +100,13 @@ system, and samples the scalar field on a regular output grid.
 
 ## Presentation and Concurrency
 
-Makie observables carry view state and rendered data. In v0.1.0, solves run
-synchronously in the application process and report progress to the
-controller. Only the presentation layer mutates widgets or plotting
-observables. Process isolation and cancellation are future extension points.
+Makie observables carry view state and rendered data. Solves run on a Julia
+worker thread while an asynchronous controller task publishes progress and
+completion on the interface event loop. A generation token prevents stale
+results from being displayed or exported after model changes. Cancellation is
+cooperative: OrdinaryDiffEq terminates through a solver callback, while Gridap
+checks between stages because its direct linear solve is not internally
+interruptible.
 
 GLMakie is the interactive desktop backend. CairoMakie is used for headless
 tests and static export; tests and command-line package loading must not
@@ -111,8 +115,10 @@ initialize GLMakie.
 ## Persistence and Export
 
 JSON is the canonical project format. Every project has a schema version, and
-unknown required fields or newer schemas fail with an actionable message
-instead of being silently ignored. JSON output should be stable enough for
+unknown fields or newer schemas fail with an actionable message instead of
+being silently ignored. Reads are size-bounded before parsing, collection
+sizes and JSON shapes are checked before constructing models, and writes use
+same-directory atomic replacement. JSON output should be stable enough for
 meaningful source-control review.
 
 CSV export is a derived result format:
@@ -122,6 +128,14 @@ CSV export is a derived result format:
 
 CSV is not a lossless project or mesh format. Backend internals, factorization
 objects, functions, and Makie objects are never serialized into projects.
+
+## Desktop Packaging
+
+`app/` is a small `DiffEqWorkbenchApp` package containing the GLMakie,
+NativeFileDialog, and `julia_main` entry point. The core package remains
+headless. `packaging/build_app.jl` uses PackageCompiler to create a
+platform-specific application directory; builds are produced independently on
+each target operating system and architecture.
 
 ## External Adapter Contract
 

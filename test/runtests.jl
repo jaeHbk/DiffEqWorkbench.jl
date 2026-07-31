@@ -8,6 +8,7 @@ CairoMakie.activate!()
     include("expression_tests.jl")
     include("validation_tests.jl")
     include("ode_backend_tests.jl")
+    include("cancellation_tests.jl")
     include("project_io_tests.jl")
 
     isfile(joinpath(@__DIR__, "gridap_backend_tests.jl")) &&

@@ -5,11 +5,11 @@ type: software
 authors:
   - family-names: "Baek"
     given-names: "Jaehun"
-version: 0.1.0
+version: 0.1.1
 date-released: 2026-07-30
 license: MIT
-repository-code: "https://github.com/jaehunb/DiffEqWorkbench.jl"
-url: "https://github.com/jaehunb/DiffEqWorkbench.jl"
+repository-code: "https://github.com/jaeHbk/DiffEqWorkbench.jl"
+url: "https://github.com/jaeHbk/DiffEqWorkbench.jl"
 abstract: >-
   A native Julia desktop workbench for safely editing, solving, visualizing,
   and exporting ordinary differential equation systems and two-dimensional

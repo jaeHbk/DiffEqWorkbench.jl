@@ -12,10 +12,51 @@ function _statistic(stats, name::Symbol, default::Int=0)
     return value isa Integer ? Int(value) : default
 end
 
-function solve_model(::SciMLODEBackend, model::ODEModel; progress=nothing)
+function _cancelled_ode_result(
+    model::ODEModel,
+    algorithm,
+    started::UInt64,
+    progress,
+    stage::AbstractString,
+)
+    elapsed = (time_ns() - started) / 1.0e9
+    diagnostics = ["Solve cancelled $stage"]
+    stats = RunStats(
+        "SciML/OrdinaryDiffEq",
+        string(nameof(typeof(algorithm))),
+        elapsed,
+        0,
+        false,
+        diagnostics,
+    )
+    _report_progress(progress, 1.0, "Solve cancelled")
+    return ODEResult(
+        model.name,
+        copy(model.states),
+        [Float64(model.tspan[1])],
+        reshape(copy(model.initial), :, 1),
+        stats,
+    )
+end
+
+function solve_model(
+    ::SciMLODEBackend,
+    model::ODEModel;
+    progress=nothing,
+    cancelled::Function=() -> false,
+)
     assert_valid(model)
     started = time_ns()
     _report_progress(progress, 0.05, "Compiling equations")
+    algorithm = _ode_algorithm(model.solver.algorithm)
+    cancelled() &&
+        return _cancelled_ode_result(
+            model,
+            algorithm,
+            started,
+            progress,
+            "before integration started",
+        )
 
     symbols = union(Set(model.states), Set(keys(model.parameters)), Set(["t"]))
     expressions = [compile_expression(expression, symbols) for expression in model.rhs]
@@ -37,8 +78,16 @@ function solve_model(::SciMLODEBackend, model::ODEModel; progress=nothing)
 
     _report_progress(progress, 0.15, "Solving $(length(model.states))-state system")
     problem = ODEProblem(derivative!, copy(model.initial), model.tspan)
-    algorithm = _ode_algorithm(model.solver.algorithm)
     save_times = range(model.tspan[1], model.tspan[2]; length=model.solver.save_points)
+    cancellation_observed = Ref(false)
+    cancellation_callback = DiscreteCallback(
+        (_, _, _) -> cancelled(),
+        integrator -> begin
+            cancellation_observed[] = true
+            terminate!(integrator)
+        end;
+        save_positions=(true, false),
+    )
     solution = OrdinaryDiffEq.solve(
         problem,
         algorithm;
@@ -46,9 +95,10 @@ function solve_model(::SciMLODEBackend, model::ODEModel; progress=nothing)
         reltol=model.solver.reltol,
         saveat=save_times,
         maxiters=model.solver.maxiters,
+        callback=cancellation_callback,
     )
 
-    successful = SciMLBase.successful_retcode(solution)
+    successful = !cancellation_observed[] && SciMLBase.successful_retcode(solution)
     accepted = _statistic(solution.stats, :naccept, max(length(solution.t) - 1, 0))
     rejected = _statistic(solution.stats, :nreject)
     evaluations = _statistic(solution.stats, :nf)
@@ -56,7 +106,11 @@ function solve_model(::SciMLODEBackend, model::ODEModel; progress=nothing)
     rejected > max(10, accepted ÷ 2) &&
         push!(diagnostics, "The solver rejected many steps; consider a stiff algorithm.")
     evaluations > 0 && push!(diagnostics, "$evaluations right-hand-side evaluations")
-    successful || push!(diagnostics, "Solver stopped with return code $(solution.retcode)")
+    if cancellation_observed[]
+        push!(diagnostics, "Solve cancelled during integration")
+    elseif !successful
+        push!(diagnostics, "Solver stopped with return code $(solution.retcode)")
+    end
 
     values = Matrix{Float64}(undef, length(model.states), length(solution.u))
     for index in eachindex(solution.u)
@@ -76,7 +130,14 @@ function solve_model(::SciMLODEBackend, model::ODEModel; progress=nothing)
         successful,
         diagnostics,
     )
-    _report_progress(progress, 1.0, successful ? "Solve complete" : "Solve stopped")
+    completion_message = if cancellation_observed[]
+        "Solve cancelled"
+    elseif successful
+        "Solve complete"
+    else
+        "Solve stopped"
+    end
+    _report_progress(progress, 1.0, completion_message)
     return ODEResult(
         model.name,
         copy(model.states),

@@ -22,13 +22,13 @@ export AbstractModel, AbstractResult, SolverBackend
 export SolverOptions, ODEModel, Poisson2DModel
 export RunStats, ODEResult, FieldResult
 export SciMLODEBackend, GridapPoissonBackend
-export ValidationIssue, ModelValidationError
+export ValidationIssue, ModelValidationError, SolveCancelled
 export ExpressionError, CompiledExpression
 export compile_expression, evaluate_expression
 export validate_model, isvalid, assert_valid
 export capabilities, backend_for, solve_model
 export save_project, load_project, export_result_csv
 export examples, example_model
-export build_workbench, launch_workbench
+export build_workbench, launch_workbench, configure_file_dialog!
 
 end

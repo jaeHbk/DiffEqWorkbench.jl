@@ -49,6 +49,18 @@ jobs:
           Pkg.instantiate()
           @assert Base.find_package("GLMakie") !== nothing
           @assert Base.find_package("DiffEqWorkbench") !== nothing
+          @assert Base.find_package("DiffEqWorkbenchApp") !== nothing
+          @assert Base.find_package("NativeFileDialog") !== nothing
+          using DiffEqWorkbenchApp
+          @assert DiffEqWorkbenchApp.configure_native_file_dialog!()
+
+      - name: Instantiate packaging toolchain
+        if: matrix.julia-version == '1.10'
+        shell: julia --project=packaging {0}
+        run: |
+          using Pkg
+          Pkg.instantiate()
+          @assert Base.find_package("PackageCompiler") !== nothing
 
       - name: Run tests with headless CairoMakie UI smoke
         uses: julia-actions/julia-runtest@v1

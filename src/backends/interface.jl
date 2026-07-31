@@ -10,6 +10,19 @@ capabilities(::GridapPoissonBackend) = (
     boundary_conditions = ["dirichlet"],
 )
 
+"""
+Raised when a backend observes a requested cancellation.
+
+The `stage` identifies the last controllable point reached by the backend.
+"""
+struct SolveCancelled <: Exception
+    stage::String
+end
+
+function Base.showerror(io::IO, error::SolveCancelled)
+    print(io, "Solve cancelled ", error.stage)
+end
+
 backend_for(::ODEModel) = SciMLODEBackend()
 backend_for(::Poisson2DModel) = GridapPoissonBackend()
 
@@ -18,7 +31,16 @@ function _report_progress(progress, fraction::Real, message::AbstractString)
     return nothing
 end
 
-function solve_model(model::AbstractModel; progress=nothing)
+function _check_cancelled(cancelled::Function, stage::AbstractString)
+    cancelled() && throw(SolveCancelled(String(stage)))
+    return nothing
+end
+
+function solve_model(
+    model::AbstractModel;
+    progress=nothing,
+    cancelled::Function=() -> false,
+)
     assert_valid(model)
-    return solve_model(backend_for(model), model; progress)
+    return solve_model(backend_for(model), model; progress, cancelled)
 end

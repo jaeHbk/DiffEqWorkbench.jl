@@ -2,11 +2,6 @@
 set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-if [ -f "$ROOT/app/Project.toml" ]; then
-    JULIA_PROJECT="$ROOT/app"
-else
-    JULIA_PROJECT="$ROOT"
-fi
 
 if command -v julia >/dev/null 2>&1; then
     JULIA=$(command -v julia)
@@ -17,9 +12,4 @@ else
     exit 127
 fi
 
-exec "$JULIA" --threads=auto --project="$JULIA_PROJECT" -e '
-using GLMakie
-GLMakie.activate!()
-using DiffEqWorkbench
-DiffEqWorkbench.launch_workbench()
-'
+exec "$JULIA" --startup-file=no --threads=auto --project="$ROOT/app" "$ROOT/app/bin/launch.jl" "$@"
